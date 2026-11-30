@@ -58,7 +58,12 @@ Run the workflow from this repository directory:
 
 # Convert using explicit base/frontend checkpoints; load the speaker mean from data.train_path.
 .\.venv\Scripts\python.exe main_reflow.py -m exp/base/model_10000.pt -i input.wav -o output.wav -c configs/frontend-vc-gan.yaml --frontend_checkpoint exp/frontend/model_500.pt -id 1 --index_dir exp/feature_index -fr 1
+
+# Convert using the model directory and frontend settings from the config.
+.\.venv\Scripts\python.exe main_reflow.py -c configs/frontend-vc-gan.yaml -i input.wav -o output.wav -id 1
 ```
+
+With `-c`, the base checkpoint comes from `frontend.base_checkpoint` or the latest numbered checkpoint in `env.expdir`. `--model_step 10000` selects a specific step. Frontend enablement and model options come from `frontend`; its checkpoint comes from `frontend.checkpoint` or the latest numbered checkpoint in `env.style_dir`. Explicit CLI paths override the config. Relative paths use the working directory, as in training. The Windows launcher uses these same settings instead of hardcoded model paths.
 
 `-fr 0` disables retrieval. As in the source, a positive `-fr` enables distribution mapping; its magnitude is not an interpolation weight. Retrieval retains the existing standard-deviation formula, including its behavior for constant channels. Individual index paths can be passed with `--contentvec_index`, `--hubert_index`, and `--whisper_index`. Index files retain the original per-speaker dictionary format and filenames. `--speaker_id` and `--speaker_subdir` on `train_index.py` control the dictionary key and input feature subdirectory for a speaker.
 

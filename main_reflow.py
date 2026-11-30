@@ -34,9 +34,11 @@ def parse_args(args=None, namespace=None):
         "-m",
         "--model_ckpt",
         type=str,
-        required=True,
-        help="path to the model checkpoint",
+        default=None,
+        help="model checkpoint or directory; defaults to frontend.base_checkpoint or env.expdir in --config",
     )
+    parser.add_argument('--model_step', type=int, default=None,
+                        help='Checkpoint step in the configured model directory; defaults to the latest numbered checkpoint')
     parser.add_argument(
         "-d",
         "--device",
@@ -154,7 +156,8 @@ def parse_args(args=None, namespace=None):
         default='auto',
         help="t_start | default: auto",
     )
-    parser.add_argument('-c', '--config', default=None, help='Optional frontend configuration, including data.train_path for speaker means')
+    parser.add_argument('-c', '--config', default=None,
+                        help='Configuration for the model directory, frontend settings and speaker means')
     parser.add_argument('--frontend_checkpoint', default=None)
     parser.add_argument('--speaker_embedding', default=None,
                         help='Optional mean file/directory override; defaults to data.train_path/speaker_means/<spk_id>.npy')
@@ -167,7 +170,53 @@ def parse_args(args=None, namespace=None):
                         help='Positive values enable the source retrieval distribution mapping; default off')
     return parser.parse_args(args=args, namespace=namespace)
 
-    
+
+def resolve_checkpoint(path, step=None):
+    """Use an explicit checkpoint, a requested step, or the latest numeric step."""
+    path = Path(path)
+    if path.suffix == '.pt':
+        return path
+    if step is not None:
+        return path / f'model_{step}.pt'
+    checkpoints = [
+        (int(checkpoint.stem[6:]), checkpoint)
+        for checkpoint in path.glob('model_*.pt')
+        if checkpoint.is_file() and checkpoint.stem[6:].isdigit()
+    ]
+    if not checkpoints:
+        raise FileNotFoundError(f'No model_<step>.pt checkpoints found in {path}')
+    return max(checkpoints, key=lambda item: item[0])[1]
+
+
+def load_inference_model(command, device):
+    """Resolve model and frontend resources from the supplied config and CLI."""
+    config = utils.load_config(command.config) if command.config else None
+    frontend_args = (config or {}).get('frontend') or {}
+    env = (config or {}).get('env') or {}
+    model_dir = frontend_args.get('base_checkpoint') or env.get('expdir')
+    model_path = command.model_ckpt or model_dir
+    if not model_path:
+        raise ValueError('Supply --config with env.expdir, or --model_ckpt')
+    checkpoint = resolve_checkpoint(model_path, command.model_step)
+    model, vocoder, args = load_model_vocoder(str(checkpoint), device=device)
+
+    if config is not None:
+        args['frontend'] = frontend_args
+        train_path = (config.get('data') or {}).get('train_path')
+        if train_path:
+            args['data']['train_path'] = train_path
+    else:
+        env = args.get('env') or {}
+
+    frontend_settings = apply_overrides(args, command)
+    if frontend_settings.get('enabled'):
+        frontend_checkpoint = frontend_settings.get('checkpoint') or env.get('style_dir')
+        if not frontend_checkpoint:
+            raise ValueError('Set frontend.checkpoint or env.style_dir for frontend inference')
+        frontend_settings['checkpoint'] = str(resolve_checkpoint(frontend_checkpoint))
+    return model, vocoder, args, frontend_settings
+
+
 def load_speaker_embedding(path, speaker_id, device="cpu", train_path=None):
     """Load an override or the selected speaker's mean under the training path."""
     if not path:
@@ -219,13 +268,8 @@ if __name__ == '__main__':
         device = 'cuda' if torch.cuda.is_available() else 'cpu'
     
     # load reflow model
-    model, vocoder, args = load_model_vocoder(cmd.model_ckpt, device=device)
+    model, vocoder, args, frontend_settings = load_inference_model(cmd, device)
     train_path = args.data.train_path
-    if cmd.config:
-        resource_config = utils.load_config(cmd.config)
-        args['frontend'] = resource_config.get('frontend') or {}
-        train_path = (resource_config.get('data') or {}).get('train_path') or train_path
-    frontend_settings = apply_overrides(args, cmd)
     use_frontend = bool(frontend_settings.get('enabled'))
     style_model = None
     speaker_embedding = None
